@@ -1,107 +1,57 @@
 import { db } from "../config/firebase.js";
+import { priceCart } from "../utils/pricing.js";
 
 const billsCollection = db.collection("bills");
 const countersCollection = db.collection("counters");
 
+// CREATE BILL
+// Prices are looked up server-side and the bill number + bill document are
+// written in ONE transaction (one round trip, and no skipped/duplicate numbers).
 export const createBill = async (req, res) => {
   try {
-    const { items, total } = req.body;
-
-    // -----------------------------
-    // Validation
-    // -----------------------------
-
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Bill must contain at least one item",
-      });
-    }
-
-    if (total === undefined || Number(total) < 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid total is required",
-      });
-    }
-
-    // -----------------------------
-    // Generate sequential bill number
-    // -----------------------------
-
     const counterRef = countersCollection.doc("bills");
+    const billRef = billsCollection.doc();
 
-    const billNumber = await db.runTransaction(async (transaction) => {
-      const counterSnap = await transaction.get(counterRef);
+    let failure = null;
+    let billData = null;
 
-      let nextNumber = 1;
+    await db.runTransaction(async (transaction) => {
+      failure = null;
 
-      if (counterSnap.exists) {
-        nextNumber = Number(counterSnap.data().lastNumber || 0) + 1;
+      const priced = await priceCart(transaction, req.body?.items);
+
+      if (priced.error) {
+        failure = priced.error;
+        return;
       }
 
-      transaction.set(
-        counterRef,
-        {
-          lastNumber: nextNumber,
-          updatedAt: new Date(),
-        },
-        { merge: true }
-      );
+      const counterSnap = await transaction.get(counterRef);
+      const nextNumber =
+        (counterSnap.exists ? Number(counterSnap.data().lastNumber) || 0 : 0) + 1;
 
-      return nextNumber;
+      billData = {
+        billNumber: `BILL-${String(nextNumber).padStart(6, "0")}`,
+        items: priced.lines,
+        total: priced.total,
+        createdBy: {
+          uid: req.user.uid,
+          email: req.user.email || null,
+        },
+        createdAt: new Date(),
+      };
+
+      transaction.set(counterRef, { lastNumber: nextNumber, updatedAt: new Date() }, { merge: true });
+      transaction.set(billRef, billData);
     });
 
-    const formattedBillNumber = `BILL-${String(billNumber).padStart(6, "0")}`;
-
-    // -----------------------------
-    // Prepare bill items
-    // -----------------------------
-
-    const billItems = items.map((item) => ({
-      itemId: item.itemId,
-      name: String(item.name),
-      price: Number(item.price),
-      quantity: Number(item.quantity),
-      total: Number(item.price) * Number(item.quantity),
-    }));
-
-    const calculatedTotal = billItems.reduce(
-      (sum, item) => sum + item.total,
-      0
-    );
-
-    // -----------------------------
-    // Create bill
-    // -----------------------------
-
-    const billData = {
-      billNumber: formattedBillNumber,
-
-      items: billItems,
-
-      total: calculatedTotal,
-
-      createdBy: {
-        uid: req.user.uid,
-        email: req.user.email || null,
-      },
-
-      createdAt: new Date(),
-    };
-
-    const billRef = await billsCollection.add(billData);
-
-    const billSnap = await billRef.get();
+    if (failure) {
+      return res.status(400).json({ success: false, message: failure });
+    }
 
     res.status(201).json({
       success: true,
       message: "Bill created successfully",
-
-      bill: {
-        id: billSnap.id,
-        ...billSnap.data(),
-      },
+      bill: { id: billRef.id, ...billData },
     });
   } catch (error) {
     console.error("Create bill error:", error);
@@ -109,17 +59,19 @@ export const createBill = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to create bill",
-      error: error.message,
     });
   }
 };
 
-
-// GET ALL BILLS
+// GET BILLS (newest first, capped so a huge history can't exhaust memory)
 export const getBills = async (req, res) => {
   try {
+    const requested = parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 10000) : 5000;
+
     const snapshot = await billsCollection
       .orderBy("createdAt", "desc")
+      .limit(limit)
       .get();
 
     const bills = snapshot.docs.map((doc) => ({
@@ -127,17 +79,13 @@ export const getBills = async (req, res) => {
       ...doc.data(),
     }));
 
-    res.json({
-      success: true,
-      bills,
-    });
+    res.json({ success: true, bills });
   } catch (error) {
     console.error("Get bills error:", error);
 
     res.status(500).json({
       success: false,
       message: "Failed to get bills",
-      error: error.message,
     });
   }
 };

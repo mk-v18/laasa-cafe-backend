@@ -11,7 +11,14 @@ export const verifyToken = async (req, res, next) => {
       });
     }
 
-    const token = authHeader.split("Bearer ")[1];
+    const token = authHeader.slice(7).trim();
+
+    if (!token || token.length > 4096) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication token required",
+      });
+    }
 
     const decodedToken = await auth.verifyIdToken(token);
 

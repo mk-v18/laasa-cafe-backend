@@ -1,20 +1,19 @@
 import { db } from "../config/firebase.js";
+import { isValidId, cleanName } from "../utils/validate.js";
 
 const categoriesCollection = db.collection("categories");
 
 // CREATE CATEGORY
 export const createCategory = async (req, res) => {
   try {
-    const { name } = req.body;
+    const categoryName = cleanName(req.body?.name, 50);
 
-    if (!name || !name.trim()) {
+    if (!categoryName) {
       return res.status(400).json({
         success: false,
-        message: "Category name is required",
+        message: "Category name is required (max 50 characters)",
       });
     }
-
-    const categoryName = name.trim();
 
     // Check duplicate category
     const existing = await categoriesCollection
@@ -88,6 +87,10 @@ export const getCategory = async (req, res) => {
   try {
     const { id } = req.params;
 
+    if (!isValidId(id)) {
+      return res.status(400).json({ success: false, message: "Invalid category id" });
+    }
+
     const categoryRef = categoriesCollection.doc(id);
     const categorySnap = await categoryRef.get();
 
@@ -120,12 +123,17 @@ export const getCategory = async (req, res) => {
 export const updateCategory = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name } = req.body;
 
-    if (!name || !name.trim()) {
+    if (!isValidId(id)) {
+      return res.status(400).json({ success: false, message: "Invalid category id" });
+    }
+
+    const categoryName = cleanName(req.body?.name, 50);
+
+    if (!categoryName) {
       return res.status(400).json({
         success: false,
-        message: "Category name is required",
+        message: "Category name is required (max 50 characters)",
       });
     }
 
@@ -139,8 +147,21 @@ export const updateCategory = async (req, res) => {
       });
     }
 
+    // Prevent renaming to an existing category name
+    const duplicate = await categoriesCollection
+      .where("name", "==", categoryName)
+      .limit(2)
+      .get();
+
+    if (duplicate.docs.some((doc) => doc.id !== id)) {
+      return res.status(409).json({
+        success: false,
+        message: "Category already exists",
+      });
+    }
+
     await categoryRef.update({
-      name: name.trim(),
+      name: categoryName,
       updatedAt: new Date(),
     });
 
@@ -169,6 +190,10 @@ export const updateCategory = async (req, res) => {
 export const deleteCategory = async (req, res) => {
   try {
     const { id } = req.params;
+
+    if (!isValidId(id)) {
+      return res.status(400).json({ success: false, message: "Invalid category id" });
+    }
 
     const categoryRef = categoriesCollection.doc(id);
     const categorySnap = await categoryRef.get();
