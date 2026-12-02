@@ -8,6 +8,8 @@ const countersCollection = db.collection("counters");
 // Prices are looked up server-side and the bill number + bill document are
 // written in ONE transaction (one round trip, and no skipped/duplicate numbers).
 export const createBill = async (req, res) => {
+  const startedAt = Date.now();
+
   try {
     const counterRef = countersCollection.doc("bills");
     const billRef = billsCollection.doc();
@@ -18,14 +20,18 @@ export const createBill = async (req, res) => {
     await db.runTransaction(async (transaction) => {
       failure = null;
 
-      const priced = await priceCart(transaction, req.body?.items);
+      // Item prices and the bill counter are read AT THE SAME TIME
+      // (one network round trip instead of two in a row).
+      const [priced, counterSnap] = await Promise.all([
+        priceCart(transaction, req.body?.items),
+        transaction.get(counterRef),
+      ]);
 
       if (priced.error) {
         failure = priced.error;
         return;
       }
 
-      const counterSnap = await transaction.get(counterRef);
       const nextNumber =
         (counterSnap.exists ? Number(counterSnap.data().lastNumber) || 0 : 0) + 1;
 
@@ -47,6 +53,9 @@ export const createBill = async (req, res) => {
     if (failure) {
       return res.status(400).json({ success: false, message: failure });
     }
+
+    // Visible in the browser's Network tab (Timing) to see server speed
+    res.set("Server-Timing", `bill;dur=${Date.now() - startedAt}`);
 
     res.status(201).json({
       success: true,
